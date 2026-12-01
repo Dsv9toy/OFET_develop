@@ -9,7 +9,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 SIM = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(HERE, 'ofet_sim')
 
-BOOT = '#connect\n#wait 1500\n'
+BOOT = '#connect\n#wait 2500\n'
 SEL = 'SEL;{n}\n#until ACK;SEL 3000\n'
 T_CMD = 'TRANS;p;-5.0000;0.0000;-16.0000;4.0000;200;100;1.0000E-03;{rev}\n'
 
@@ -107,7 +107,7 @@ check('PAUSE: нет DATA во время паузы, STAT = PAUSE, после R
 out = run(BOOT + T_CMD.format(rev=0) + 'SETV;-20.0000;0.0000\nSETV;abc;1\nRANGE;9\nSEL;6\nFOO\n'
           + SEL.format(n=1) + T_CMD.format(rev=0) + 'SETV;1;1\nSEL;2\n#until DONE 60000\n'
           + '#i2cfail 1\nSETV;1.0000;1.0000\n#wait 10\n')
-msgs = [s for t, s in rx(out, 'ERR')]
+msgs = [s for t, s in rx(out, 'ERR') if not s.startswith('ERR;DAC')]
 check('коды ошибок 5, 2, 1, 1, 1, 1, 4, 4, 3',
       msgs == ['ERR;TRANS;5', 'ERR;SETV;2', 'ERR;SETV;1', 'ERR;RANGE;1', 'ERR;SEL;1', 'ERR;FOO;1',
                'ERR;SETV;4', 'ERR;SEL;4', 'ERR;SETV;3'], out)
@@ -157,6 +157,23 @@ out = run(BOOT + SEL.format(n=4) + 'TRANS;n;5.0000;0.0000;15.0000;5.0000;200;100
           args=('--n',))
 cur = [float(s.split(';')[5]) for t, s in rx(out, 'DATA')]
 check('n-тип: ток положительный', len(cur) == 4 and cur[-1] > 5e-7, out)
+
+# 17. Uсм: истинное в модели 1,6480 В, номинал 1,65 В
+out = run(BOOT + 'STAT?\n')
+ub = float(rx(out, 'STAT;IDLE')[0][1].split(';')[2])
+check('Uсм определено точно (автоноль или вход АЦП): %.4f В' % ub, abs(ub - 1.648) < 0.0015, out)
+
+# 18. ЦАП пропал во время развёртки: ERR;DAC;3 и ABORT
+out = run(BOOT + SEL.format(n=2) + T_CMD.format(rev=0) + '#until DATA;1 60000\n#i2cfail 1\n#wait 1000\n')
+msgs = [s for t, s in rx(out)]
+i = next((k for k, s in enumerate(msgs) if s in ('ERR;DAC;3', 'ERR;TRANS;3')), -1)
+check('ЦАП перестал отвечать: ошибка 3, ABORT, ERR;DAC;3', i >= 0 and 'ABORT' in msgs[i:]
+      and 'ERR;DAC;3' in msgs and not rx(out, 'DONE') and len(rx(out, 'DATA')) == 1, out)
+
+# 19. ЦАП включили позже МК: настраивается за доли секунды
+out = run('#i2cfail 1\n#connect\n#wait 5000\n#i2cfail 0\n#wait 60\n#state\n')
+u = [float(x.split('=')[1]) for x in state(out).split() if x.startswith(('Ugs=', 'Uds='))]
+check('ЦАП включён после МК: через 60 мс |Uзи|, |Uси| < 10 мВ', len(u) == 2 and max(map(abs, u)) < 0.01, out)
 
 print()
 print('Провалено тестов:', failed)

@@ -30,3 +30,4 @@ firmware/host_sim/ofet_sim_bist
 OfetMeter_portable/
 firmware/.metadata/
 firmware/RemoteSystemsTempFiles/
+firmware/host_sim/ofet_sim_adc

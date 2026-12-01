@@ -9,7 +9,7 @@
 
 bool g_auto_range = true;
 
-static enum { M_IDLE, M_WAIT_RELAY, M_SETTLE, M_WINDOW } s_state;
+static enum { M_IDLE, M_WAIT_RELAY, M_SETTLE, M_WINDOW, M_ZSETTLE, M_ZWINDOW } s_state;
 static uint32_t s_window, s_t0;
 static int s_steps;
 static float s_ubias = OFET_UBIAS_NOM;
@@ -44,11 +44,40 @@ bool meas_busy(void)
     return s_state != M_IDLE;
 }
 
+void meas_zero_start(void)
+{
+    s_state = M_ZSETTLE;
+    s_t0 = hw_millis();
+}
+
+bool meas_zero_poll(void)
+{
+    if (s_state == M_ZSETTLE) {
+        if (!relay_range_busy() && hw_millis() - s_t0 >= OFET_ZERO_SETTLE_MS) {
+            hw_adc_begin(OFET_ZERO_WINDOW_MS);
+            s_state = M_ZWINDOW;
+        }
+        return false;
+    }
+    if (s_state == M_ZWINDOW) {
+        float utia, ub;
+        if (!hw_adc_poll(&utia, &ub))
+            return false;
+        (void)ub;
+        s_ubias = utia;                         /* ток равен нулю: Uтиа = Uсм */
+        s_state = M_IDLE;
+        return true;
+    }
+    return false;
+}
+
 bool meas_poll(meas_result_t *r)
 {
     uint32_t now = hw_millis();
     switch (s_state) {
     case M_IDLE:
+    case M_ZSETTLE:
+    case M_ZWINDOW:
         return false;
     case M_WAIT_RELAY:
         if (!relay_range_busy()) {
@@ -64,7 +93,11 @@ bool meas_poll(meas_result_t *r)
         float utia, ub;
         if (!hw_adc_poll(&utia, &ub))
             return false;
+#if OFET_UBIAS_ADC
         s_ubias = ub;
+#else
+        ub = s_ubias;                           /* из автоноля */
+#endif
         float du = fabsf(utia - ub);
         int range = relay_range_get();
         if (g_auto_range && s_steps < OFET_AUTORANGE_MAX_STEPS) {

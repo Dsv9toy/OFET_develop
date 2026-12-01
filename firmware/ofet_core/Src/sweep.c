@@ -28,7 +28,7 @@ float sweep_value(float start, float stop, float step, long i)
     return start + (stop >= start ? 1.0f : -1.0f) * fabsf(step) * (float)i;
 }
 
-static enum { SW_IDLE, SW_SET, SW_DELAY, SW_MEAS, SW_PAUSED } s_state;
+static enum { SW_IDLE, SW_ZERO, SW_SET, SW_DELAY, SW_MEAS, SW_PAUSED } s_state;
 static sweep_params_t P;
 static bool s_pause_req;
 static long s_ocnt, s_icnt, s_total;
@@ -59,7 +59,12 @@ void sweep_start(const sweep_params_t *p)
     s_pass = 1;
     s_pause_req = false;
     s_last_msg = hw_millis();
+#if OFET_UBIAS_ADC
     s_state = SW_SET;
+#else
+    meas_zero_start();              /* напряжения уже нулевые (app вызвал безопасное состояние) */
+    s_state = SW_ZERO;
+#endif
 }
 
 static float inner_value(void)
@@ -106,6 +111,13 @@ void sweep_poll(void)
 
     switch (s_state) {
     case SW_IDLE:
+        break;
+
+    case SW_ZERO:
+        if (meas_zero_poll()) {
+            app_safe_state();       /* пересчитать коды нуля по новому Uсм */
+            s_state = SW_SET;
+        }
         break;
 
     case SW_SET: {

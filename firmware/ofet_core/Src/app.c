@@ -16,7 +16,12 @@
 
 /* ------------------------------------------------------------ состояние */
 
-static enum { B_DAC, B_UBIAS, B_RELAYS, B_READY } s_boot;
+static enum { B_DAC, B_RELAYS, B_UBIAS, B_READY } s_boot;
+#if !OFET_UBIAS_ADC
+static int s_zero_pass;
+#endif
+static uint32_t s_dac_t0;
+static bool s_dac_ok = true;
 static uint32_t s_boot_t0;
 
 static float s_ugs, s_uds;          /* установленные напряжения относительно истока */
@@ -375,35 +380,72 @@ static void boot_poll(void)
     uint32_t now = hw_millis();
     switch (s_boot) {
     case B_DAC:
-        /* Без ответа ЦАП питание ±18 В не включаем: на выходах было бы +17 В */
-        if (now - s_boot_t0 >= 500) {
+        /* Без ответа ЦАП дальше не идём (и не включаем ±18 В, если есть такая линия):
+         * на выходах было бы +17 В. Повтор часто, чтобы ЦАП, включённый позже МК, настраивался сразу. */
+        if (now - s_boot_t0 >= OFET_DAC_RETRY_MS) {
             s_boot_t0 = now;
             if (dac_init() && app_set_voltages(0.0f, 0.0f) == 0) {
                 hw_pwr18(true);
-                hw_adc_begin(OFET_STARTUP_WINDOW_MS);
-                s_boot = B_UBIAS;
+                relay_sel_init();
+                relay_range_init();     /* диапазон 1: обратная связь ТИА замкнута */
+                s_boot = B_RELAYS;
             }
         }
         break;
+    case B_RELAYS:
+        if (!relay_sel_busy() && !relay_range_busy()) {
+#if OFET_UBIAS_ADC
+            hw_adc_begin(OFET_STARTUP_WINDOW_MS);
+#else
+            s_zero_pass = 0;
+            meas_zero_start();
+#endif
+            s_boot = B_UBIAS;
+        }
+        break;
     case B_UBIAS: {
+#if OFET_UBIAS_ADC
         float utia, ub;
         if (hw_adc_poll(&utia, &ub)) {
             (void)utia;
             meas_set_ubias(ub);
             app_safe_state();               /* пересчёт кодов по измеренному Uсм */
-            relay_sel_init();
-            relay_range_init();
-            s_boot = B_RELAYS;
+            s_boot = B_READY;
         }
+#else
+        /* Два прохода автоноля: после первого коды нуля пересчитываются по уточнённому Uсм */
+        if (meas_zero_poll()) {
+            app_safe_state();
+            if (++s_zero_pass < 2)
+                meas_zero_start();
+            else
+                s_boot = B_READY;
+        }
+#endif
         break;
     }
-    case B_RELAYS:
-        if (!relay_sel_busy() && !relay_range_busy())
-            s_boot = B_READY;
-        break;
     case B_READY:
         break;
     }
+}
+
+/* Периодически перезаписать регистр управления и коды обоих ЦАП. Запись тех же кодов
+ * не меняет выход; если модуль ЦАП сбросился (пропадало питание), он вернётся в нужное состояние. */
+static void dac_refresh_poll(void)
+{
+    uint32_t now = hw_millis();
+    if (now - s_dac_t0 < OFET_DAC_REFRESH_MS)
+        return;
+    s_dac_t0 = now;
+    bool ok = dac_init() && app_set_voltages(s_ugs, s_uds) == 0;
+    if (!ok && s_dac_ok) {
+        send("ERR;DAC;3");                  /* ЦАП перестал отвечать */
+        if (sweep_active()) {
+            sweep_abort();
+            send("ABORT");
+        }
+    }
+    s_dac_ok = ok;
 }
 
 void app_poll(void)
@@ -416,6 +458,7 @@ void app_poll(void)
     }
     sweep_poll();
     exec_poll();
+    dac_refresh_poll();
 
     if (s_connected && !s_link_lost && hw_millis() - s_last_rx > OFET_LINK_TIMEOUT_MS) {
         s_link_lost = true;                 /* повторно сработает только после новой строки */

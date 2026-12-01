@@ -23,6 +23,10 @@ bool  meas_poll(meas_result_t *r);      /* true один раз, когда то
 void  meas_cancel(void);
 bool  meas_busy(void);
 float meas_ubias(void);                 /* последнее измеренное Uсм */
+
+/* Автоноль (OFET_UBIAS_ADC = 0): напряжения уже нулевые; подождать, измерить Uтиа, принять за Uсм */
+void  meas_zero_start(void);
+bool  meas_zero_poll(void);             /* true один раз, когда готово */
 void  meas_set_ubias(float u);
 
 #endif
