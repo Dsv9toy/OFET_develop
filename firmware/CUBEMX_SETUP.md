@@ -125,8 +125,9 @@ PB2 одновременно вывод BOOT1. Он влияет на загру
 3. **Key Options**: включить переключатель **Show Advanced Parameters** вверху списка, затем:
    - MEM_SIZE = **16384**;
    - TCP_MSS = **1460**, TCP_SND_BUF = **5840**, TCP_WND = **5840**;
+   - MEMP_NUM_TCP_SEG = **32** (после увеличения TCP_SND_BUF CubeMX требует не меньше 17; 32 с запасом, это несколько сотен байт памяти);
    - LWIP_NETIF_LINK_CALLBACK = **Enabled**;
-   - если в списке есть LWIP_AUTOIP и LWIP_DHCP_AUTOIP_COOP: обе **Enabled** (адрес 169.254.x.x при подключении кабелем прямо в ПК). Если таких строк нет, допишу их сам в `lwipopts.h`.
+   - LWIP_AUTOIP и LWIP_DHCP_AUTOIP_COOP: в CubeIDE 1.10.1 этих строк в списке нет. Ничего делать не нужно: включаются в коде, в файле `LWIP/Target/lwipopts.h` внутри блока `USER CODE` (сделаю при подключении сетевой части).
 4. FreeRTOS **не включать**.
 
 ## Шаг 7. АЦП, таймер запуска АЦП, DMA
