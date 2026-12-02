@@ -108,9 +108,9 @@ int main(void)
 
 | Файл | Кто пишет | Состояние |
 |---|---|---|
-| `firmware/ofet_fw/` (проект CubeIDE, `.ioc`) | пользователь по `CUBEMX_SETUP.md` | ждём |
-| `firmware/ofet_fw/Core/Src/main.c` | CubeMX, свои строки только между `USER CODE BEGIN` и `USER CODE END` | |
-| `firmware/ofet_fw/Core/Src/ofet_hw_stm32.c` | будет написан по выводам платы | нужны выводы |
-| `firmware/ofet_fw/Core/Src/net_server.c` | будет написан | можно сразу после создания проекта |
+| `firmware/OFETmeasureDevMK/` (проект CubeIDE, `.ioc`) | пользователь по `CUBEMX_SETUP.md` | есть |
+| `firmware/OFETmeasureDevMK/Core/Src/main.c` | CubeMX, свои строки только между `USER CODE BEGIN` и `USER CODE END` | дополнен |
+| `firmware/OFETmeasureDevMK/Core/Src/ofet_hw_stm32.c` | реализация `ofet_hw.h` на HAL | написан, собирается |
+| `firmware/OFETmeasureDevMK/Core/Src/net_server.c` | TCP 5000, UDP 5001 | написан, собирается |
 | `firmware/ofet_core/` | готово | 18 сценариев проходят для обоих типов реле |
 | `firmware/host_sim/` | готово | симулятор и тесты на ПК |

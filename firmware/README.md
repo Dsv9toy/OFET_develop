@@ -6,7 +6,7 @@
 | `host_sim/` | симулятор платы на ПК и автотесты логики (Linux, gcc) |
 | `ARCHITECTURE.md` | архитектура: что делает ПК, что МК, слои прошивки, путь точки, порядок запуска железа |
 | `CUBEMX_SETUP.md` | пошагово: как создать и настроить проект в STM32CubeIDE (1.x) или STM32CubeMX + CubeIDE (2.x) |
-| `ofet_fw/` | проект STM32CubeIDE (создаётся по `CUBEMX_SETUP.md`) |
+| `OFETmeasureDevMK/` | проект STM32CubeIDE 1.10.1 (создан по `CUBEMX_SETUP.md`), в него подключена `ofet_core` |
 
 ## Модули `ofet_core`
 
@@ -24,13 +24,27 @@
 
 Всё неблокирующее: главный цикл платформы вызывает `app_poll()` как можно чаще, принятые строки передаются в `app_on_line()`.
 
-## Подключение к проекту CubeIDE (когда проект будет создан)
+## Проект CubeIDE `OFETmeasureDevMK`
 
-1. Правой кнопкой по проекту -> Properties -> C/C++ General -> Paths and Symbols:
-   - Includes: добавить `../../ofet_core/Inc`;
-   - Source Location: Link Folder -> `ofet_core/Src`.
-2. Реализовать `ofet_hw.h` в файле `Core/Src/ofet_hw_stm32.c` (будет подготовлен, когда станут известны выводы).
-3. В `main.c` в USER CODE: `app_init()` перед циклом, `app_poll()` и `MX_LWIP_Process()` в цикле.
+Сделано в проекте (свой код только в блоках `USER CODE` и в своих файлах, повторная генерация CubeMX его сохраняет):
+
+| Файл | Что |
+|---|---|
+| `Core/Src/main.c` | `USER CODE SysInit`: ранний перевод ЦАП в безопасный код (до запуска сети); `USER CODE 2`: запуск АЦП и сетевого сервера; главный цикл: `app_poll()`, `net_server_poll()`, светодиод |
+| `Core/Src/ofet_hw_stm32.c` | реализация `ofet_hw.h`: реле (метки `FBn_SET/RST`, `SEL_CHn`), I2C2 для ЦАП, ADC3 + DMA + TIM3 с усреднением в окне, `dbg_printf` в USART6 |
+| `Core/Src/net_server.c` | LwIP: TCP-сервер порт 5000 (строки по LF -> `app_on_line`), очередь отправки, UDP 5001 ответ на `DISCOVER` |
+| `LWIP/Target/lwipopts.h` | в `USER CODE 1`: AutoIP (адрес 169.254.x.x без роутера); `MEMP_NUM_SYS_TIMEOUT = 8` (и в `.ioc`) |
+| `.project`, `.cproject` | связанная папка `ofet_core` (= `../ofet_core`) и путь к её заголовкам |
+
+Сборка проверена компилятором arm-none-eabi-gcc 13 с флагами CubeIDE: 91 КБ флеш, 72 КБ ОЗУ, без предупреждений в своих файлах.
+
+**Как открыть у себя.** Папки `OFETmeasureDevMK` и `ofet_core` должны лежать рядом (`C:\OFET\firmware\OFETmeasureDevMK` и `C:\OFET\firmware\ofet_core`): проект ссылается на `../ofet_core`. В CubeIDE старый проект с тем же именем сначала убрать из рабочей области (правый щелчок -> Delete, галочку «Delete project contents on disk» **не** ставить), затем File -> Import -> General -> Existing Projects into Workspace -> выбрать `C:\OFET\firmware\OFETmeasureDevMK` -> Finish.
+
+**Что видно при работе:**
+- светодиод PC13: 1 раз в секунду = ПК не подключён, 5 раз в секунду = программа ПК подключена;
+- UART (COM-порт CP210x, 115200): `OFET: start ...`, затем `NET: IP 192.168.1.xxx, TCP port 5000`, при подключении программы `TCP: client ... connected`.
+
+Пока модули ЦАП не подключены, плата остаётся в режиме `BOOT`: отвечает на `PING`, `STAT?`, `STOP`, `ZERO`, а остальные команды ждут в очереди, пока ЦАП не ответит.
 
 ## Симулятор и тесты (на ПК с Linux или WSL)
 
