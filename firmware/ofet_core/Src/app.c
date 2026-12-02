@@ -328,6 +328,14 @@ void app_on_line(const char *line)
 
     if (urgent_command(buf))
         return;
+    if (s_boot == B_DAC) {
+        /* ЦАП не отвечает (не подключён или нет питания): команду не откладываем, иначе она
+         * выполнилась бы позже, когда пользователь о ней уже забыл. Сразу ошибка 3. */
+        char *f[PROTO_MAX_FIELDS];
+        proto_split(buf, f, PROTO_MAX_FIELDS);
+        sendf_err(strcmp(f[0], "MEAS?") == 0 ? "MEAS" : f[0], 3);
+        return;
+    }
     if (s_qcount >= OFET_QUEUE_LEN) {
         char *f[PROTO_MAX_FIELDS];
         proto_split(buf, f, PROTO_MAX_FIELDS);

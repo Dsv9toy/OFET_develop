@@ -175,6 +175,12 @@ out = run('#i2cfail 1\n#connect\n#wait 5000\n#i2cfail 0\n#wait 60\n#state\n')
 u = [float(x.split('=')[1]) for x in state(out).split() if x.startswith(('Ugs=', 'Uds='))]
 check('ЦАП включён после МК: через 60 мс |Uзи|, |Uси| < 10 мВ', len(u) == 2 and max(map(abs, u)) < 0.01, out)
 
+# 20. ЦАП не отвечает при старте: обычные команды сразу получают ошибку 3, а не ждут
+out = run('#i2cfail 1\n#connect\n#wait 1000\nSEL;2\nMEAS?\n#wait 10\n#i2cfail 0\n#wait 3000\nSTAT?\n')
+check('ЦАП нет: SEL и MEAS? сразу ERR ...;3, после появления ЦАП старая команда не выполняется',
+      [s for t, s in rx(out, 'ERR')] == ['ERR;SEL;3', 'ERR;MEAS;3'] and not rx(out, 'ACK;SEL')
+      and rx(out, 'STAT;IDLE')[0][1].split(';')[3] == '0', out)
+
 print()
 print('Провалено тестов:', failed)
 sys.exit(1 if failed else 0)

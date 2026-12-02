@@ -641,7 +641,14 @@ void MainWindow::onLine(const QString &line, const QStringList &f)
         m_selected = f[3].toInt();
         m_lblSelected->setText(m_selected ? QString("выбран %1").arg(m_selected) : "не выбран");
         m_lblRange->setText(f[4] + (f.value(5) == "1" ? " (авто)" : ""));
-        setState("Плата: " + f[1]);
+        const QString m = f[1];
+        if (m == "BOOT")
+            setState("Плата запускается или не видит ЦАП (нет ответа по I2C). "
+                     "Выбор транзистора и измерения будут доступны после подключения ЦАП", true);
+        else if (m == "IDLE")
+            setState("Плата готова");
+        else
+            setState("Плата: " + m);
     } else if (cmd == "MEAS" && f.size() >= 6) {
         double ub, ugs, uds, i;
         if (toDouble(f[1], &ub) && toDouble(f[2], &ugs) && toDouble(f[3], &uds) && toDouble(f[4], &i)) {
