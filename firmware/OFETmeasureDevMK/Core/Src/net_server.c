@@ -19,8 +19,10 @@
 #include "ofet_config.h"
 #include "ofet_hw.h"
 #include "ofet_hw_stm32.h"
+#include "stm32f4xx_hal.h"
 
 extern struct netif gnetif;
+extern ETH_HandleTypeDef heth;
 
 static struct tcp_pcb *s_listen;
 static struct tcp_pcb *s_client;
@@ -35,6 +37,23 @@ static size_t s_txh, s_txn;            /* начало и длина данны�
 static uint32_t s_tx_dropped;
 
 static ip4_addr_t s_last_ip;
+static int s_last_link = -1;            /* -1 = ещё не печатали */
+static uint32_t s_t_phy;
+static uint32_t s_phy_addr;
+
+/* Диагностика PHY в отладочный UART: ID (у LAN8710A 0007:C0Fx) и регистр состояния BSR.
+ * BSR бит 2 = связь есть, бит 5 = автосогласование завершено. ID FFFF:FFFF или 0000:0000
+ * значит, что PHY не отвечает по MDIO (нет питания, сброс PA3, нет 50 МГц, адрес). */
+static void phy_report(void)
+{
+    uint32_t id1 = 0, id2 = 0, bsr = 0;
+    HAL_ETH_ReadPHYRegister(&heth, s_phy_addr, 2, &id1);
+    HAL_ETH_ReadPHYRegister(&heth, s_phy_addr, 3, &id2);
+    HAL_ETH_ReadPHYRegister(&heth, s_phy_addr, 1, &bsr);
+    HAL_ETH_ReadPHYRegister(&heth, s_phy_addr, 1, &bsr);   /* бит связи защёлкивается: читаем дважды */
+    dbg_printf("PHY addr %lu: ID %04lX:%04lX BSR %04lX link=%d\r\n", (unsigned long)s_phy_addr,
+               (unsigned long)id1, (unsigned long)id2, (unsigned long)bsr, (int)((bsr >> 2) & 1));
+}
 
 bool net_client_connected(void)
 {
@@ -218,6 +237,17 @@ void net_server_init(void)
         dbg_printf("UDP: cannot bind port %d\r\n", NET_DISCOVER_PORT);
 
     ip4_addr_set_zero(&s_last_ip);
+
+    /* Найти адрес PHY (по схеме 0) и напечатать его состояние */
+    for (uint32_t a = 0; a < 32; ++a) {
+        uint32_t id1 = 0xFFFF;
+        if (HAL_ETH_ReadPHYRegister(&heth, a, 2, &id1) == HAL_OK && id1 != 0xFFFF && id1 != 0) {
+            s_phy_addr = a;
+            break;
+        }
+    }
+    phy_report();
+    s_t_phy = HAL_GetTick();
 }
 
 void net_server_poll(void)
@@ -229,6 +259,17 @@ void net_server_poll(void)
     if (!ip4_addr_cmp(ip, &s_last_ip)) {
         ip4_addr_copy(s_last_ip, *ip);
         dbg_printf("NET: IP %s, TCP port %d\r\n", ip4addr_ntoa(ip), NET_TCP_PORT);
+    }
+    /* Изменение связи по кабелю; пока связи нет, раз в 5 с печатать состояние PHY */
+    int link = netif_is_link_up(&gnetif) ? 1 : 0;
+    if (link != s_last_link) {
+        s_last_link = link;
+        dbg_printf("NET: link %s\r\n", link ? "UP" : "DOWN (cable, partner or PHY)");
+        s_t_phy = HAL_GetTick();
+    }
+    if (!link && HAL_GetTick() - s_t_phy >= 5000) {
+        s_t_phy = HAL_GetTick();
+        phy_report();
     }
     if (s_tx_dropped) {
         dbg_printf("NET: %lu lines dropped (PC too slow)\r\n", (unsigned long)s_tx_dropped);
