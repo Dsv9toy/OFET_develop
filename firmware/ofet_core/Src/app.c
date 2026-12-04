@@ -352,6 +352,7 @@ void app_on_connect(void)
     s_connected = true;
     s_last_rx = hw_millis();
     s_link_lost = false;
+    s_dac_ok = true;    /* если ЦАП не отвечает уже сейчас, новый ПК узнает об этом (ERR;DAC;3) */
 }
 
 static void link_lost(void)
