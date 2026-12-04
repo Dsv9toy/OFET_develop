@@ -10,4 +10,7 @@ void hw_stm32_start_adc(void);
 /* Отладочная печать в UART (USART6, 115200), формат как у printf */
 void dbg_printf(const char *fmt, ...);
 
+/* Диагностика I2C в UART (раз в 2 с, только если были ошибки). Вызывать в главном цикле. */
+void hw_stm32_i2c_report(void);
+
 #endif

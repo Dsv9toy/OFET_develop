@@ -23,16 +23,58 @@ uint32_t hw_millis(void)
 
 /* ------------------------------------------------------------ I2C: ЦАП AD5693R */
 
+static uint32_t s_i2c_fail;             /* число неудачных записей с последнего отчёта */
+static uint32_t s_i2c_last_err;
+static uint8_t  s_i2c_last_addr;
+
 bool hw_i2c_write(uint8_t addr7, const uint8_t *data, uint16_t len)
 {
     if (HAL_I2C_Master_Transmit(&hi2c2, (uint16_t)(addr7 << 1), (uint8_t *)data, len, 5) == HAL_OK)
         return true;
+    s_i2c_fail++;
+    s_i2c_last_err = hi2c2.ErrorCode;
+    s_i2c_last_addr = addr7;
     /* Нет ответа или шина зависла (например, модуль ЦАП включили позже): переинициализировать I2C */
     if (hi2c2.ErrorCode & (HAL_I2C_ERROR_TIMEOUT | HAL_I2C_ERROR_BERR | HAL_I2C_ERROR_ARLO)) {
         HAL_I2C_DeInit(&hi2c2);
         MX_I2C2_Init();
     }
     return false;
+}
+
+static const char *i2c_err_text(uint32_t e)
+{
+    if (e & HAL_I2C_ERROR_AF)      return "NACK: no answer at this address (power, GND, A0, SDA/SCL swapped)";
+    if (e & HAL_I2C_ERROR_TIMEOUT) return "TIMEOUT: line held low or no pull-up";
+    if (e & HAL_I2C_ERROR_BERR)    return "BUS ERROR: noise or bad contact";
+    if (e & HAL_I2C_ERROR_ARLO)    return "ARBITRATION LOST: noise or line held low";
+    return "other";
+}
+
+/* Раз в 2 с, если были ошибки I2C: уровни линий и опрос обоих адресов ЦАП */
+void hw_stm32_i2c_report(void)
+{
+    static uint32_t t;
+    if (HAL_GetTick() - t < 2000)
+        return;
+    t = HAL_GetTick();
+    if (s_i2c_fail == 0)
+        return;
+    int sda = HAL_GPIO_ReadPin(GPIOF, GPIO_PIN_0) == GPIO_PIN_SET;
+    int scl = HAL_GPIO_ReadPin(GPIOF, GPIO_PIN_1) == GPIO_PIN_SET;
+    dbg_printf("I2C: %lu errors, last addr 0x%02X err 0x%02lX (%s)\r\n", (unsigned long)s_i2c_fail,
+               s_i2c_last_addr, (unsigned long)s_i2c_last_err, i2c_err_text(s_i2c_last_err));
+    dbg_printf("I2C: idle levels SDA(PF0)=%d SCL(PF1)=%d (must be 1 and 1)\r\n", sda, scl);
+    for (uint8_t a = 0x4C; a <= 0x4F; ++a) {
+        HAL_StatusTypeDef st = HAL_I2C_IsDeviceReady(&hi2c2, (uint16_t)(a << 1), 2, 5);
+        dbg_printf("I2C: addr 0x%02X %s%s\r\n", a, st == HAL_OK ? "ACK" : "no answer",
+                   a == 0x4C ? " (gate DAC, A0=GND)" : a == 0x4E ? " (drain DAC, A0=VDD)" : "");
+        if (st != HAL_OK && (hi2c2.ErrorCode & HAL_I2C_ERROR_TIMEOUT)) {
+            HAL_I2C_DeInit(&hi2c2);
+            MX_I2C2_Init();
+        }
+    }
+    s_i2c_fail = 0;
 }
 
 /* ------------------------------------------------------------ реле */
