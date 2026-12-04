@@ -26,18 +26,75 @@ uint32_t hw_millis(void)
 static uint32_t s_i2c_fail;             /* число неудачных записей с последнего отчёта */
 static uint32_t s_i2c_last_err;
 static uint8_t  s_i2c_last_addr;
+static uint32_t s_i2c_recover;          /* число восстановлений шины */
+
+static void delay_us(uint32_t us)
+{
+    uint32_t n = us * (SystemCoreClock / 4000000u);   /* около 4 тактов на проход */
+    while (n--)
+        __NOP();
+}
+
+/* Восстановление зависшей шины I2C. Если запись прервалась на середине (помеха, дребезг
+ * контакта), ЦАП может держать SDA в нуле, а модуль I2C МК считает шину занятой (BUSY)
+ * и сам из этого не выходит. Выводы временно переводятся в GPIO: до 9 импульсов SCL,
+ * пока ЦАП не отпустит SDA, затем условие STOP; после этого I2C2 настраивается заново. */
+static void i2c_bus_recover(void)
+{
+    s_i2c_recover++;
+    HAL_I2C_DeInit(&hi2c2);
+
+    GPIO_InitTypeDef g = { 0 };
+    g.Pin = GPIO_PIN_0 | GPIO_PIN_1;              /* PF0 = SDA, PF1 = SCL */
+    g.Mode = GPIO_MODE_OUTPUT_OD;
+    g.Pull = GPIO_NOPULL;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_WritePin(GPIOF, GPIO_PIN_0 | GPIO_PIN_1, GPIO_PIN_SET);
+    HAL_GPIO_Init(GPIOF, &g);
+    delay_us(10);
+
+    for (int i = 0; i < 9 && HAL_GPIO_ReadPin(GPIOF, GPIO_PIN_0) == GPIO_PIN_RESET; ++i) {
+        HAL_GPIO_WritePin(GPIOF, GPIO_PIN_1, GPIO_PIN_RESET);
+        delay_us(5);
+        HAL_GPIO_WritePin(GPIOF, GPIO_PIN_1, GPIO_PIN_SET);
+        delay_us(5);
+    }
+    /* STOP: SDA 0 -> 1 при SCL = 1 */
+    HAL_GPIO_WritePin(GPIOF, GPIO_PIN_1, GPIO_PIN_RESET);
+    delay_us(5);
+    HAL_GPIO_WritePin(GPIOF, GPIO_PIN_0, GPIO_PIN_RESET);
+    delay_us(5);
+    HAL_GPIO_WritePin(GPIOF, GPIO_PIN_1, GPIO_PIN_SET);
+    delay_us(5);
+    HAL_GPIO_WritePin(GPIOF, GPIO_PIN_0, GPIO_PIN_SET);
+    delay_us(5);
+
+    /* Программный сброс модуля I2C, затем обычная настройка (выводы снова в режим I2C) */
+    __HAL_RCC_I2C2_CLK_ENABLE();
+    I2C2->CR1 |= I2C_CR1_SWRST;
+    I2C2->CR1 &= ~I2C_CR1_SWRST;
+    MX_I2C2_Init();
+}
+
+static bool i2c_try(uint8_t addr7, const uint8_t *data, uint16_t len)
+{
+    return HAL_I2C_Master_Transmit(&hi2c2, (uint16_t)(addr7 << 1), (uint8_t *)data, len, 5) == HAL_OK;
+}
 
 bool hw_i2c_write(uint8_t addr7, const uint8_t *data, uint16_t len)
 {
-    if (HAL_I2C_Master_Transmit(&hi2c2, (uint16_t)(addr7 << 1), (uint8_t *)data, len, 5) == HAL_OK)
+    if (i2c_try(addr7, data, len))
         return true;
     s_i2c_fail++;
     s_i2c_last_err = hi2c2.ErrorCode;
     s_i2c_last_addr = addr7;
-    /* Нет ответа или шина зависла (например, модуль ЦАП включили позже): переинициализировать I2C */
-    if (hi2c2.ErrorCode & (HAL_I2C_ERROR_TIMEOUT | HAL_I2C_ERROR_BERR | HAL_I2C_ERROR_ARLO)) {
-        HAL_I2C_DeInit(&hi2c2);
-        MX_I2C2_Init();
+    /* Любая ошибка, кроме простого NACK (ЦАП не подключён), означает сбой шины:
+     * восстановить шину и повторить запись один раз */
+    if (hi2c2.ErrorCode != HAL_I2C_ERROR_AF || __HAL_I2C_GET_FLAG(&hi2c2, I2C_FLAG_BUSY)) {
+        i2c_bus_recover();
+        if (i2c_try(addr7, data, len))
+            return true;
+        s_i2c_last_err = hi2c2.ErrorCode;
     }
     return false;
 }
@@ -45,7 +102,7 @@ bool hw_i2c_write(uint8_t addr7, const uint8_t *data, uint16_t len)
 static const char *i2c_err_text(uint32_t e)
 {
     if (e & HAL_I2C_ERROR_AF)      return "NACK: no answer at this address (power, GND, A0, SDA/SCL swapped)";
-    if (e & HAL_I2C_ERROR_TIMEOUT) return "TIMEOUT: line held low or no pull-up";
+    if (e & HAL_I2C_ERROR_TIMEOUT) return "TIMEOUT/BUSY: line held low, no pull-up or bus hung";
     if (e & HAL_I2C_ERROR_BERR)    return "BUS ERROR: noise or bad contact";
     if (e & HAL_I2C_ERROR_ARLO)    return "ARBITRATION LOST: noise or line held low";
     return "other";
@@ -64,15 +121,14 @@ void hw_stm32_i2c_report(void)
     int scl = HAL_GPIO_ReadPin(GPIOF, GPIO_PIN_1) == GPIO_PIN_SET;
     dbg_printf("I2C: %lu errors, last addr 0x%02X err 0x%02lX (%s)\r\n", (unsigned long)s_i2c_fail,
                s_i2c_last_addr, (unsigned long)s_i2c_last_err, i2c_err_text(s_i2c_last_err));
-    dbg_printf("I2C: idle levels SDA(PF0)=%d SCL(PF1)=%d (must be 1 and 1)\r\n", sda, scl);
+    dbg_printf("I2C: idle levels SDA(PF0)=%d SCL(PF1)=%d (must be 1 and 1), BUSY=%d, bus recoveries %lu\r\n",
+               sda, scl, __HAL_I2C_GET_FLAG(&hi2c2, I2C_FLAG_BUSY) ? 1 : 0, (unsigned long)s_i2c_recover);
     for (uint8_t a = 0x4C; a <= 0x4F; ++a) {
         HAL_StatusTypeDef st = HAL_I2C_IsDeviceReady(&hi2c2, (uint16_t)(a << 1), 2, 5);
         dbg_printf("I2C: addr 0x%02X %s%s\r\n", a, st == HAL_OK ? "ACK" : "no answer",
                    a == 0x4C ? " (gate DAC, A0=GND)" : a == 0x4E ? " (drain DAC, A0=VDD)" : "");
-        if (st != HAL_OK && (hi2c2.ErrorCode & HAL_I2C_ERROR_TIMEOUT)) {
-            HAL_I2C_DeInit(&hi2c2);
-            MX_I2C2_Init();
-        }
+        if (st != HAL_OK && hi2c2.ErrorCode != HAL_I2C_ERROR_AF)
+            i2c_bus_recover();
     }
     s_i2c_fail = 0;
 }
